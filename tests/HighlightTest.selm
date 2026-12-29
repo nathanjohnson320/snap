@@ -1,0 +1,36 @@
+module HighlightTest exposing (tests)
+
+import Expect
+import List
+import Snap.Highlight as Highlight exposing (Kind(..))
+import Test exposing (Test, describe, test)
+
+
+tests : Test ()
+tests =
+    describe "Snap.Highlight"
+        ()
+        [ test "detects language from the file extension"
+            (\_ctx ->
+                Expect.all
+                    [ Expect.equal "gleam" (Highlight.languageFromPath "src/app.gleam")
+                    , Expect.equal "erlang" (Highlight.languageFromPath "mod.erl")
+                    , Expect.equal "python" (Highlight.languageFromPath "tool.py")
+                    , Expect.equal "plain" (Highlight.languageFromPath "README")
+                    ]
+            )
+        , test "marks gleam keywords and comments"
+            (\_ctx ->
+                let
+                    tokens =
+                        Highlight.tokenize "gleam" "pub fn main() {\n  // hi\n}"
+
+                    kinds =
+                        List.map .kind tokens
+                in
+                Expect.all
+                    [ Expect.true (List.member Keyword kinds)
+                    , Expect.true (List.member Comment kinds)
+                    ]
+            )
+        ]

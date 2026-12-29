@@ -1,0 +1,50 @@
+module RenderTest exposing (tests)
+
+import Expect
+import Snap.Render as Render
+import String
+import Test exposing (Test, describe, test)
+
+
+tests : Test ()
+tests =
+    describe "Snap.Render"
+        ()
+        [ test "draws a window with the file title and source"
+            (\_ctx ->
+                let
+                    svg =
+                        Render.snapshot
+                            { title = "Main.selm"
+                            , lang = "selm"
+                            , source = "module Main exposing (main)\n"
+                            , lineNumbers = True
+                            }
+                in
+                Expect.all
+                    [ Expect.true (String.contains "<svg" svg)
+                    , Expect.true (String.contains "Main.selm" svg)
+                    , Expect.true (String.contains "module" svg)
+                    , Expect.false (String.contains "#abb8c3" svg)
+                    , Expect.true (String.contains ">1</text>" svg)
+                    ]
+            )
+        , test "escapes XML in the source"
+            (\_ctx ->
+                let
+                    svg =
+                        Render.snapshot
+                            { title = "a<b>.txt"
+                            , lang = "plain"
+                            , source = "a < b && c > d"
+                            , lineNumbers = False
+                            }
+                in
+                Expect.all
+                    [ Expect.true (String.contains "a&lt;b&gt;.txt" svg)
+                    , Expect.true (String.contains "&lt;" svg)
+                    , Expect.true (String.contains "&gt;" svg)
+                    , Expect.false (String.contains ">1</text>" svg)
+                    ]
+            )
+        ]

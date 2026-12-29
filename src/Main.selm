@@ -1,0 +1,8 @@
+module Main exposing (main)
+
+{-| Placeholder entry. Snapshots are taken with `selm snap`.
+-}
+
+main : String
+main =
+    Debug.inspect "usage" "selm snap FILE [--out PATH] [--lang LANG] [--no-line-numbers]"

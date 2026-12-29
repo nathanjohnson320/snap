@@ -1,0 +1,285 @@
+module Snap.Render exposing (snapshot)
+
+{-| Lay out highlighted code as an SVG editor window.
+-}
+
+import List
+import Snap.Highlight as Highlight exposing (Kind(..), Token)
+import String
+
+fontSize : Int
+fontSize =
+    14
+
+charWidth : Int
+charWidth =
+    9
+
+lineHeight : Int
+lineHeight =
+    22
+
+windowPad : Int
+windowPad =
+    18
+
+containerPad : Int
+containerPad =
+    8
+
+titleBar : Int
+titleBar =
+    28
+
+snapshot : { title : String
+           , lang : String
+           , source : String
+           , lineNumbers : Bool
+           } -> String
+snapshot config =
+    let
+        tokens =
+            Highlight.tokenize config.lang config.source
+
+        lines =
+            splitLines tokens
+
+        lineCount =
+            max 1 (List.length lines)
+
+        numberWidth =
+            if config.lineNumbers then
+                String.length (String.fromInt lineCount) * charWidth + 12
+
+            else
+                0
+
+        maxCols =
+            max 24 (maxLineCols lines)
+
+        codeWidth =
+            maxCols * charWidth
+
+        windowWidth =
+            windowPad * 2 + numberWidth + codeWidth
+
+        windowHeight =
+            windowPad + titleBar + lineCount * lineHeight + windowPad
+
+        svgWidth =
+            windowWidth + containerPad * 2
+
+        svgHeight =
+            windowHeight + containerPad * 2
+    in
+    String.join ""
+        [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        , "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""
+        , String.fromInt svgWidth
+        , "\" height=\""
+        , String.fromInt svgHeight
+        , "\" viewBox=\"0 0 "
+        , String.fromInt svgWidth
+        , " "
+        , String.fromInt svgHeight
+        , "\">"
+        , "<g transform=\"translate("
+        , String.fromInt containerPad
+        , " "
+        , String.fromInt containerPad
+        , ")\">"
+        , "<rect width=\""
+        , String.fromInt windowWidth
+        , "\" height=\""
+        , String.fromInt windowHeight
+        , "\" rx=\"8\" fill=\"#1e1e1e\"/>"
+        , trafficLights
+        , titleText config.title windowWidth
+        , renderLines lines config.lineNumbers numberWidth lineCount
+        , "</g></svg>"
+        ]
+
+trafficLights : String
+trafficLights =
+    String.join ""
+        [ "<circle cx=\"28\" cy=\"20\" r=\"6\" fill=\"#ff5f5a\"/>"
+        , "<circle cx=\"48\" cy=\"20\" r=\"6\" fill=\"#ffbe2e\"/>"
+        , "<circle cx=\"68\" cy=\"20\" r=\"6\" fill=\"#2aca44\"/>"
+        ]
+
+titleText : String -> Int -> String
+titleText title windowWidth =
+    "<text x=\"" ++ String.fromInt (windowWidth // 2) ++ "\" y=\"24\" text-anchor=\"middle\" fill=\"#9da5b4\" font-family=\"JetBrains Mono\" font-size=\"12\">" ++ escape title ++ "</text>"
+
+renderLines : List (List Token) -> Bool -> Int -> Int -> String
+renderLines lines lineNumbers numberWidth lineCount =
+    String.join "" (List.indexedMap (\index tokens -> renderLine index tokens lineNumbers numberWidth lineCount) (padLines lines))
+
+padLines : List (List Token) -> List (List Token)
+padLines lines =
+    if List.isEmpty lines then
+        [ [] ]
+
+    else
+        lines
+
+renderLine : Int -> List Token -> Bool -> Int -> Int -> String
+renderLine index tokens lineNumbers numberWidth _lineCount =
+    let
+        y =
+            windowPad + titleBar + index * lineHeight + 16
+
+        numberSvg =
+            if lineNumbers then
+                "<text x=\"" ++ String.fromInt (windowPad + numberWidth - 8) ++ "\" y=\"" ++ String.fromInt y ++ "\" text-anchor=\"end\" fill=\"#858585\" font-family=\"JetBrains Mono\" font-size=\"" ++ String.fromInt fontSize ++ "\">" ++ String.fromInt (index + 1) ++ "</text>"
+
+            else
+                ""
+
+        codeX =
+            windowPad + numberWidth
+    in
+    numberSvg ++ renderTokens tokens codeX y 0
+
+renderTokens : List Token -> Int -> Int -> Int -> String
+renderTokens tokens originX y col =
+    case tokens of
+        [] ->
+            ""
+
+        token :: rest ->
+            let
+                visible =
+                    String.replace "\t" "    " token.text
+
+                width =
+                    String.length visible
+            in
+            if String.isEmpty visible then
+                renderTokens rest originX y col
+
+            else
+                tspan token.kind visible (originX + col * charWidth) y ++ renderTokens rest originX y (col + width)
+
+tspan : Kind -> String -> Int -> Int -> String
+tspan kind text x y =
+    "<text x=\"" ++ String.fromInt x ++ "\" y=\"" ++ String.fromInt y ++ "\" fill=\"" ++ color kind ++ "\" font-family=\"JetBrains Mono\" font-size=\"" ++ String.fromInt fontSize ++ "\" xml:space=\"preserve\">" ++ escape text ++ "</text>"
+
+color : Kind -> String
+color kind =
+    case kind of
+        Keyword ->
+            "#569cd6"
+
+        TypeName ->
+            "#4ec9b0"
+
+        Ident ->
+            "#9cdcfe"
+
+        StringLit ->
+            "#ce9178"
+
+        Number ->
+            "#b5cea8"
+
+        Comment ->
+            "#6a9955"
+
+        Operator ->
+            "#d4d4d4"
+
+        Punct ->
+            "#d4d4d4"
+
+        Plain ->
+            "#d4d4d4"
+
+splitLines : List Token -> List (List Token)
+splitLines tokens =
+    splitLinesHelp tokens [] []
+
+splitLinesHelp : List Token -> List Token -> List (List Token) -> List (List Token)
+splitLinesHelp tokens current lines =
+    case tokens of
+        [] ->
+            List.reverse (List.reverse current :: lines)
+
+        token :: rest ->
+            if token.text == "\n" then
+                splitLinesHelp rest [] (List.reverse current :: lines)
+
+            else if String.contains "\n" token.text then
+                splitTokenNewlines token rest current lines
+
+            else
+                splitLinesHelp rest (token :: current) lines
+
+splitTokenNewlines : Token -> List Token -> List Token -> List (List Token) -> List (List Token)
+splitTokenNewlines token rest current lines =
+    case String.split "\n" token.text of
+        [] ->
+            splitLinesHelp rest current lines
+
+        first :: others ->
+            let
+                startLine =
+                    if String.isEmpty first then
+                        current
+
+                    else
+                        { token | text = first } :: current
+            in
+            splitRemaining others token rest startLine lines
+
+splitRemaining : List String -> Token -> List Token -> List Token -> List (List Token) -> List (List Token)
+splitRemaining parts token rest current lines =
+    case parts of
+        [] ->
+            splitLinesHelp rest current lines
+
+        last :: [] ->
+            let
+                nextCurrent =
+                    if String.isEmpty last then
+                        []
+
+                    else
+                        [ { token | text = last } ]
+            in
+            splitLinesHelp rest nextCurrent (List.reverse current :: lines)
+
+        piece :: tail ->
+            let
+                finished =
+                    if String.isEmpty piece then
+                        List.reverse current
+
+                    else
+                        List.reverse ({ token | text = piece } :: current)
+            in
+            splitRemaining tail token rest [] (finished :: lines)
+
+maxLineCols : List (List Token) -> Int
+maxLineCols lines =
+    List.foldl (\tokens acc -> max acc (lineCols tokens)) 0 lines
+
+lineCols : List Token -> Int
+lineCols tokens =
+    List.foldl (\token acc -> acc + String.length (String.replace "\t" "    " (String.replace "\n" "" token.text))) 0 tokens
+
+escape : String -> String
+escape text =
+    text
+        |> String.replace "&" "&amp;"
+        |> String.replace "<" "&lt;"
+        |> String.replace ">" "&gt;"
+        |> String.replace "\"" "&quot;"
+
+max : Int -> Int -> Int
+max a b =
+    if a > b then
+        a
+
+    else
+        b

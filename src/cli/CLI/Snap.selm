@@ -1,0 +1,133 @@
+module CLI.Snap exposing (run)
+
+{-| `selm snap FILE` — render a source file as a highlighted PNG.
+-}
+
+import Bytes exposing (Bytes)
+import Env
+import File
+import List
+import Logger
+import Path
+import Platform
+import Platform.Cmd as Cmd exposing (Cmd)
+import Platform.Sub as Sub
+import Snap.Args as Args
+import Snap.Raster as Raster
+import Snap.Render as Render
+import Task
+
+run : List String -> Platform.Program () Model Msg
+run args =
+    Platform.worker { init = \_ -> init args, update = update, subscriptions = \_ -> Sub.none }
+
+type alias Model =
+    { options : Maybe Args.Options
+    , output : String
+    }
+
+type Msg
+    = GotSource (Result File.Error Bytes)
+    | Wrote (Result File.Error ())
+
+init : List String -> (Model, Cmd Msg)
+init args =
+    case Args.parse args of
+        Err message ->
+            let
+                _ =
+                    Logger.error "snap" message
+            in
+            ({ options = Nothing, output = "" }, Platform.exit (helpExit args))
+
+        Ok options ->
+            case Raster.ensureLoaded () of
+                Err message ->
+                    let
+                        _ =
+                            Logger.error "snap" message
+                    in
+                    ({ options = Just options, output = resolve options.output }, Platform.exit 1)
+
+                Ok () ->
+                    ({ options = Just options, output = resolve options.output }, Task.attempt GotSource (File.read (resolve options.input)))
+
+update : Msg -> Model -> (Model, Cmd Msg)
+update msg model =
+    case msg of
+        GotSource result ->
+            case result of
+                Err err ->
+                    fail model (File.errorToString err)
+
+                Ok bytes ->
+                    case Bytes.toString bytes of
+                        Nothing ->
+                            fail model "input is not valid UTF-8"
+
+                        Just source ->
+                            renderAndWrite model source
+
+        Wrote result ->
+            case result of
+                Err err ->
+                    fail model (File.errorToString err)
+
+                Ok () ->
+                    let
+                        _ =
+                            Debug.inspect "wrote" model.output
+                    in
+                    (model, Platform.exit 0)
+
+renderAndWrite : Model -> String -> (Model, Cmd Msg)
+renderAndWrite model source =
+    case model.options of
+        Nothing ->
+            fail model "missing options"
+
+        Just options ->
+            let
+                svg =
+                    Render.snapshot
+                        { title = Path.basename options.input
+                        , lang = options.lang
+                        , source = source
+                        , lineNumbers = options.lineNumbers
+                        }
+            in
+            case Raster.svgToPng svg of
+                Err reason ->
+                    fail model reason
+
+                Ok png ->
+                    (model, Task.attempt Wrote (File.write model.output png))
+
+fail : Model -> String -> (Model, Cmd Msg)
+fail model message =
+    let
+        _ =
+            Logger.error "snap" message
+    in
+    (model, Platform.exit 1)
+
+helpExit : List String -> Int
+helpExit args =
+    if List.member "-h" args || List.member "--help" args then
+        0
+
+    else
+        1
+
+resolve : String -> String
+resolve path =
+    if Path.isAbsolute path then
+        path
+
+    else
+        case Env.get "CODESNAP_CWD" of
+            Just cwd ->
+                Path.join cwd path
+
+            Nothing ->
+                path

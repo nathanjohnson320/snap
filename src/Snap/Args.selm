@@ -1,0 +1,107 @@
+module Snap.Args exposing (Options, help, parse)
+
+{-| Command-line flags for `selm snap`.
+-}
+
+import List
+import Maybe
+import Path
+import Snap.Highlight as Highlight
+import String
+
+type alias Options =
+    { input : String
+    , output : String
+    , lang : String
+    , lineNumbers : Bool
+    }
+
+help : String
+help =
+    String.join "\n"
+        [ "Usage: selm snap FILE [--out PATH] [--lang LANG] [--no-line-numbers]"
+        , ""
+        , "Render a source file as a highlighted PNG of a fake editor window."
+        , ""
+        , "  --out PATH           Write the PNG here (default: FILE with a .png extension)"
+        , "  --lang LANG          Highlight as LANG (default: from the file extension)"
+        , "  --no-line-numbers    Hide line numbers"
+        , "  -h, --help           Show this help"
+        ]
+
+parse : List String -> Result String Options
+parse args =
+    parseHelp args
+
+parseHelp : List String -> Result String Options
+parseHelp args =
+    if List.member "-h" args || List.member "--help" args then
+        Err help
+
+    else
+        parseLoop args { input = Nothing, output = Nothing, lang = Nothing, lineNumbers = True }
+
+type alias Partial =
+    { input : Maybe String
+    , output : Maybe String
+    , lang : Maybe String
+    , lineNumbers : Bool
+    }
+
+parseLoop : List String -> Partial -> Result String Options
+parseLoop args partial =
+    case args of
+        [] ->
+            finish partial
+
+        "--out" :: rest ->
+            case rest of
+                value :: tail ->
+                    parseLoop tail { partial | output = Just value }
+
+                [] ->
+                    Err "--out needs a PATH"
+
+        "--lang" :: rest ->
+            case rest of
+                value :: tail ->
+                    parseLoop tail { partial | lang = Just value }
+
+                [] ->
+                    Err "--lang needs a LANG"
+
+        "--no-line-numbers" :: rest ->
+            parseLoop rest { partial | lineNumbers = False }
+
+        arg :: rest ->
+            if String.startsWith "-" arg then
+                Err ("unknown flag: " ++ arg)
+
+            else
+                case partial.input of
+                    Nothing ->
+                        parseLoop rest { partial | input = Just arg }
+
+                    Just _ ->
+                        Err ("unexpected argument: " ++ arg)
+
+finish : Partial -> Result String Options
+finish partial =
+    case partial.input of
+        Nothing ->
+            Err help
+
+        Just input ->
+            let
+                lang =
+                    Maybe.withDefault (Highlight.languageFromPath input) partial.lang
+
+                output =
+                    Maybe.withDefault (Path.dropExtension input ++ ".png") partial.output
+            in
+            Ok
+                { input = input
+                , output = output
+                , lang = lang
+                , lineNumbers = partial.lineNumbers
+                }

@@ -1,0 +1,49 @@
+module ArgsTest exposing (tests)
+
+import Expect
+import Snap.Args as Args
+import Test exposing (Test, describe, test)
+
+
+tests : Test ()
+tests =
+    describe "Snap.Args"
+        ()
+        [ test "parses a file and defaults the output path"
+            (\_ctx ->
+                case Args.parse [ "src/Main.selm" ] of
+                    Ok options ->
+                        Expect.all
+                            [ Expect.equal "src/Main.selm" options.input
+                            , Expect.equal "src/Main.png" options.output
+                            , Expect.equal "selm" options.lang
+                            , Expect.equal True options.lineNumbers
+                            ]
+
+                    Err err ->
+                        Expect.fail err
+            )
+        , test "honors --out --lang and --no-line-numbers"
+            (\_ctx ->
+                case Args.parse [ "--lang", "gleam", "--out", "shot.png", "--no-line-numbers", "lib.gleam" ] of
+                    Ok options ->
+                        Expect.all
+                            [ Expect.equal "lib.gleam" options.input
+                            , Expect.equal "shot.png" options.output
+                            , Expect.equal "gleam" options.lang
+                            , Expect.equal False options.lineNumbers
+                            ]
+
+                    Err err ->
+                        Expect.fail err
+            )
+        , test "rejects a missing file"
+            (\_ctx ->
+                case Args.parse [] of
+                    Ok _ ->
+                        Expect.fail "expected a parse error"
+
+                    Err _ ->
+                        Expect.pass
+            )
+        ]

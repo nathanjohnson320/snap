@@ -1,0 +1,36 @@
+module Snap.Raster exposing (ensureLoaded, svgToPng)
+
+{-| Rasterize SVG to PNG with the local Rust NIF.
+-}
+
+import Bytes exposing (Bytes)
+import File
+import String
+
+ensureLoaded : () -> Result String ()
+ensureLoaded _ =
+    if File.isRegular beamPath then
+        let
+            _ =
+                addPath (String.toList ebinPath)
+        in
+        Ok ()
+
+    else
+        Err "native NIF is not built; run scripts/build-native.sh"
+
+svgToPng : String -> Result String Bytes
+svgToPng =
+    erlang "codesnap_raster" "svg_to_png"
+
+beamPath : String
+beamPath =
+    "native/ebin/codesnap_raster.beam"
+
+ebinPath : String
+ebinPath =
+    "native/ebin"
+
+addPath : List Char -> Bool
+addPath =
+    erlang "code" "add_patha"

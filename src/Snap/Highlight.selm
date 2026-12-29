@@ -1,0 +1,738 @@
+module Snap.Highlight exposing (Kind(..), Token, languageFromPath, tokenize)
+
+{-| Compact tokenizer for snapshot highlighting.
+-}
+
+import Char
+import List
+import Maybe
+import Path
+import String
+import Tuple
+
+type Kind
+    = Plain
+    | Keyword
+    | TypeName
+    | Ident
+    | StringLit
+    | Number
+    | Comment
+    | Operator
+    | Punct
+
+type alias Token =
+    { kind : Kind
+    , text : String
+    }
+
+type alias Scan =
+    { text : String
+    , rest : String
+    }
+
+type alias Syntax =
+    { lineComment : List String
+    , blockComment : Maybe (String, String)
+    , keywords : List String
+    }
+
+languageFromPath : String -> String
+languageFromPath path =
+    case String.toLower (Path.extension path) of
+        "gleam" ->
+            "gleam"
+
+        "erl" ->
+            "erlang"
+
+        "hrl" ->
+            "erlang"
+
+        "selm" ->
+            "selm"
+
+        "elm" ->
+            "elm"
+
+        "rs" ->
+            "rust"
+
+        "js" ->
+            "javascript"
+
+        "mjs" ->
+            "javascript"
+
+        "cjs" ->
+            "javascript"
+
+        "ts" ->
+            "typescript"
+
+        "tsx" ->
+            "typescript"
+
+        "jsx" ->
+            "javascript"
+
+        "py" ->
+            "python"
+
+        "sh" ->
+            "shell"
+
+        "bash" ->
+            "shell"
+
+        "zsh" ->
+            "shell"
+
+        "json" ->
+            "json"
+
+        "toml" ->
+            "toml"
+
+        "go" ->
+            "go"
+
+        "c" ->
+            "c"
+
+        "h" ->
+            "c"
+
+        _ ->
+            "plain"
+
+tokenize : String -> String -> List Token
+tokenize lang source =
+    tokenizeHelp (syntaxFor lang) (String.replace "\r\n" "\n" source) []
+
+syntaxFor : String -> Syntax
+syntaxFor lang =
+    case String.toLower lang of
+        "gleam" ->
+            { lineComment = [ "//" ]
+            , blockComment = Just ("/*", "*/")
+            , keywords = gleamKeywords
+            }
+
+        "erlang" ->
+            { lineComment = [ "%" ], blockComment = Nothing, keywords = erlangKeywords }
+
+        "selm" ->
+            elmLike
+
+        "elm" ->
+            elmLike
+
+        "rust" ->
+            { lineComment = [ "//" ]
+            , blockComment = Just ("/*", "*/")
+            , keywords = rustKeywords
+            }
+
+        "javascript" ->
+            cLike javascriptKeywords
+
+        "typescript" ->
+            cLike typescriptKeywords
+
+        "js" ->
+            cLike javascriptKeywords
+
+        "ts" ->
+            cLike typescriptKeywords
+
+        "python" ->
+            { lineComment = [ "#" ], blockComment = Nothing, keywords = pythonKeywords }
+
+        "shell" ->
+            { lineComment = [ "#" ], blockComment = Nothing, keywords = shellKeywords }
+
+        "json" ->
+            { lineComment = []
+            , blockComment = Nothing
+            , keywords = [ "true", "false", "null" ]
+            }
+
+        "toml" ->
+            { lineComment = [ "#" ]
+            , blockComment = Nothing
+            , keywords = [ "true", "false" ]
+            }
+
+        "go" ->
+            cLike goKeywords
+
+        "c" ->
+            cLike cKeywords
+
+        _ ->
+            { lineComment = [ "//", "#", "--", "%" ]
+            , blockComment = Just ("/*", "*/")
+            , keywords = []
+            }
+
+elmLike : Syntax
+elmLike =
+    { lineComment = [ "--" ]
+    , blockComment = Just ("{-", "-}")
+    , keywords = elmKeywords
+    }
+
+cLike : List String -> Syntax
+cLike keywords =
+    { lineComment = [ "//" ]
+    , blockComment = Just ("/*", "*/")
+    , keywords = keywords
+    }
+
+tokenizeHelp : Syntax -> String -> List Token -> List Token
+tokenizeHelp syntax source acc =
+    if String.isEmpty source then
+        List.reverse acc
+
+    else
+        case matchLineComment syntax.lineComment source of
+            Just scan ->
+                tokenizeHelp syntax scan.rest ({ kind = Comment, text = scan.text } :: acc)
+
+            Nothing ->
+                case syntax.blockComment of
+                    Just (start, stop) ->
+                        if String.startsWith start source then
+                            let
+                                scan =
+                                    takeBlock start stop source
+                            in
+                            tokenizeHelp syntax scan.rest ({ kind = Comment, text = scan.text } :: acc)
+
+                        else
+                            tokenizeAtom syntax source acc
+
+                    Nothing ->
+                        tokenizeAtom syntax source acc
+
+tokenizeAtom : Syntax -> String -> List Token -> List Token
+tokenizeAtom syntax source acc =
+    if String.startsWith "\"" source then
+        let
+            scan =
+                takeQuoted '"' source
+        in
+        tokenizeHelp syntax scan.rest ({ kind = StringLit, text = scan.text } :: acc)
+
+    else if String.startsWith "'" source then
+        let
+            scan =
+                takeQuoted '\'' source
+        in
+        tokenizeHelp syntax scan.rest ({ kind = StringLit, text = scan.text } :: acc)
+
+    else
+        case String.uncons source of
+            Nothing ->
+                List.reverse acc
+
+            Just (ch, rest) ->
+                if ch == '\n' then
+                    tokenizeHelp syntax rest ({ kind = Plain, text = "\n" } :: acc)
+
+                else if ch == ' ' || ch == '\t' then
+                    let
+                        scan =
+                            takeWhile (\c -> c == ' ' || c == '\t') source
+                    in
+                    tokenizeHelp syntax scan.rest ({ kind = Plain, text = scan.text } :: acc)
+
+                else if isIdentStart ch then
+                    let
+                        scan =
+                            takeWhile isIdentContinue source
+                    in
+                    tokenizeHelp syntax scan.rest ({ kind = identKind syntax scan.text, text = scan.text } :: acc)
+
+                else if Char.isDigit ch then
+                    let
+                        scan =
+                            takeNumber source
+                    in
+                    tokenizeHelp syntax scan.rest ({ kind = Number, text = scan.text } :: acc)
+
+                else if isOperator ch then
+                    tokenizeHelp syntax rest ({ kind = Operator, text = String.fromChar ch } :: acc)
+
+                else
+                    tokenizeHelp syntax rest ({ kind = Punct, text = String.fromChar ch } :: acc)
+
+matchLineComment : List String -> String -> Maybe Scan
+matchLineComment prefixes source =
+    case prefixes of
+        [] ->
+            Nothing
+
+        prefix :: rest ->
+            if String.startsWith prefix source then
+                Just (takeLine source)
+
+            else
+                matchLineComment rest source
+
+takeLine : String -> Scan
+takeLine source =
+    takeUntil "\n" source
+
+takeBlock : String -> String -> String -> Scan
+takeBlock start stop source =
+    let
+        afterStart =
+            String.dropLeft (String.length start) source
+    in
+    case findStop stop afterStart of
+        Just (before, after) ->
+            { text = start ++ before ++ stop, rest = after }
+
+        Nothing ->
+            { text = source, rest = "" }
+
+findStop : String -> String -> Maybe (String, String)
+findStop stop source =
+    findStopHelp stop source ""
+
+findStopHelp : String -> String -> String -> Maybe (String, String)
+findStopHelp stop source seen =
+    if String.startsWith stop source then
+        Just (seen, String.dropLeft (String.length stop) source)
+
+    else
+        case String.uncons source of
+            Nothing ->
+                Nothing
+
+            Just (ch, rest) ->
+                findStopHelp stop rest (seen ++ String.fromChar ch)
+
+takeQuoted : Char -> String -> Scan
+takeQuoted quote source =
+    case String.uncons source of
+        Nothing ->
+            { text = "", rest = "" }
+
+        Just (_, rest) ->
+            takeQuotedHelp quote rest (String.fromChar quote)
+
+takeQuotedHelp : Char -> String -> String -> Scan
+takeQuotedHelp quote source acc =
+    case String.uncons source of
+        Nothing ->
+            { text = acc, rest = "" }
+
+        Just (ch, rest) ->
+            if ch == '\\' then
+                case String.uncons rest of
+                    Nothing ->
+                        { text = acc ++ "\\", rest = "" }
+
+                    Just (next, after) ->
+                        takeQuotedHelp quote after (acc ++ "\\" ++ String.fromChar next)
+
+            else if ch == quote then
+                { text = acc ++ String.fromChar ch, rest = rest }
+
+            else if ch == '\n' then
+                { text = acc, rest = source }
+
+            else
+                takeQuotedHelp quote rest (acc ++ String.fromChar ch)
+
+takeWhile : (Char -> Bool) -> String -> Scan
+takeWhile pred source =
+    takeWhileHelp pred source ""
+
+takeWhileHelp : (Char -> Bool) -> String -> String -> Scan
+takeWhileHelp pred source acc =
+    case String.uncons source of
+        Nothing ->
+            { text = acc, rest = "" }
+
+        Just (ch, rest) ->
+            if pred ch then
+                takeWhileHelp pred rest (acc ++ String.fromChar ch)
+
+            else
+                { text = acc, rest = source }
+
+takeUntil : String -> String -> Scan
+takeUntil stop source =
+    case findStop stop source of
+        Just (before, after) ->
+            { text = before, rest = stop ++ after }
+
+        Nothing ->
+            { text = source, rest = "" }
+
+takeNumber : String -> Scan
+takeNumber source =
+    if String.startsWith "0x" source || String.startsWith "0X" source then
+        let
+            prefix =
+                String.left 2 source
+
+            rest =
+                String.dropLeft 2 source
+
+            digits =
+                takeWhile Char.isHexDigit rest
+        in
+        { text = prefix ++ digits.text, rest = digits.rest }
+
+    else
+        takeWhile (\c -> Char.isDigit c || c == '_' || c == '.') source
+
+identKind : Syntax -> String -> Kind
+identKind syntax name =
+    if List.member name syntax.keywords then
+        Keyword
+
+    else if Char.isUpper (Maybe.withDefault 'a' (firstChar name)) then
+        TypeName
+
+    else
+        Ident
+
+firstChar : String -> Maybe Char
+firstChar text =
+    Maybe.map Tuple.first (String.uncons text)
+
+isIdentStart : Char -> Bool
+isIdentStart ch =
+    Char.isAlpha ch || ch == '_'
+
+isIdentContinue : Char -> Bool
+isIdentContinue ch =
+    Char.isAlphaNum ch || ch == '_'
+
+isOperator : Char -> Bool
+isOperator ch =
+    List.member ch
+        [ '+'
+        , '-'
+        , '*'
+        , '/'
+        , '='
+        , '<'
+        , '>'
+        , '!'
+        , '&'
+        , '|'
+        , '^'
+        , '%'
+        , ':'
+        , '.'
+        , '?'
+        , '~'
+        ]
+
+gleamKeywords : List String
+gleamKeywords =
+    [ "as"
+    , "assert"
+    , "auto"
+    , "case"
+    , "const"
+    , "delegate"
+    , "derive"
+    , "echo"
+    , "else"
+    , "fn"
+    , "if"
+    , "implement"
+    , "import"
+    , "let"
+    , "opaque"
+    , "panic"
+    , "pub"
+    , "test"
+    , "todo"
+    , "type"
+    , "use"
+    ]
+
+erlangKeywords : List String
+erlangKeywords =
+    [ "after"
+    , "and"
+    , "andalso"
+    , "band"
+    , "begin"
+    , "bnot"
+    , "bor"
+    , "bsl"
+    , "bsr"
+    , "bxor"
+    , "case"
+    , "catch"
+    , "cond"
+    , "div"
+    , "end"
+    , "fun"
+    , "if"
+    , "let"
+    , "maybe"
+    , "not"
+    , "of"
+    , "or"
+    , "orelse"
+    , "receive"
+    , "rem"
+    , "try"
+    , "when"
+    , "xor"
+    ]
+
+elmKeywords : List String
+elmKeywords =
+    [ "alias"
+    , "as"
+    , "case"
+    , "else"
+    , "exposing"
+    , "if"
+    , "import"
+    , "in"
+    , "let"
+    , "module"
+    , "of"
+    , "then"
+    , "type"
+    ]
+
+rustKeywords : List String
+rustKeywords =
+    [ "as"
+    , "async"
+    , "await"
+    , "break"
+    , "const"
+    , "continue"
+    , "crate"
+    , "dyn"
+    , "else"
+    , "enum"
+    , "extern"
+    , "false"
+    , "fn"
+    , "for"
+    , "if"
+    , "impl"
+    , "in"
+    , "let"
+    , "loop"
+    , "match"
+    , "mod"
+    , "move"
+    , "mut"
+    , "pub"
+    , "ref"
+    , "return"
+    , "self"
+    , "Self"
+    , "static"
+    , "struct"
+    , "super"
+    , "trait"
+    , "true"
+    , "type"
+    , "unsafe"
+    , "use"
+    , "where"
+    , "while"
+    ]
+
+javascriptKeywords : List String
+javascriptKeywords =
+    [ "async"
+    , "await"
+    , "break"
+    , "case"
+    , "catch"
+    , "class"
+    , "const"
+    , "continue"
+    , "debugger"
+    , "default"
+    , "delete"
+    , "do"
+    , "else"
+    , "export"
+    , "extends"
+    , "false"
+    , "finally"
+    , "for"
+    , "from"
+    , "function"
+    , "if"
+    , "import"
+    , "in"
+    , "instanceof"
+    , "let"
+    , "new"
+    , "null"
+    , "return"
+    , "static"
+    , "super"
+    , "switch"
+    , "this"
+    , "throw"
+    , "true"
+    , "try"
+    , "typeof"
+    , "undefined"
+    , "var"
+    , "void"
+    , "while"
+    , "with"
+    , "yield"
+    ]
+
+typescriptKeywords : List String
+typescriptKeywords =
+    javascriptKeywords ++ [ "as"
+                          , "enum"
+                          , "implements"
+                          , "interface"
+                          , "keyof"
+                          , "namespace"
+                          , "private"
+                          , "protected"
+                          , "public"
+                          , "readonly"
+                          , "type"
+                          ]
+
+pythonKeywords : List String
+pythonKeywords =
+    [ "False"
+    , "None"
+    , "True"
+    , "and"
+    , "as"
+    , "assert"
+    , "async"
+    , "await"
+    , "break"
+    , "class"
+    , "continue"
+    , "def"
+    , "del"
+    , "elif"
+    , "else"
+    , "except"
+    , "finally"
+    , "for"
+    , "from"
+    , "global"
+    , "if"
+    , "import"
+    , "in"
+    , "is"
+    , "lambda"
+    , "nonlocal"
+    , "not"
+    , "or"
+    , "pass"
+    , "raise"
+    , "return"
+    , "try"
+    , "while"
+    , "with"
+    , "yield"
+    ]
+
+shellKeywords : List String
+shellKeywords =
+    [ "case"
+    , "do"
+    , "done"
+    , "elif"
+    , "else"
+    , "esac"
+    , "export"
+    , "fi"
+    , "for"
+    , "function"
+    , "if"
+    , "in"
+    , "local"
+    , "return"
+    , "then"
+    , "while"
+    ]
+
+goKeywords : List String
+goKeywords =
+    [ "break"
+    , "case"
+    , "chan"
+    , "const"
+    , "continue"
+    , "default"
+    , "defer"
+    , "else"
+    , "fallthrough"
+    , "for"
+    , "func"
+    , "go"
+    , "goto"
+    , "if"
+    , "import"
+    , "interface"
+    , "map"
+    , "package"
+    , "range"
+    , "return"
+    , "select"
+    , "struct"
+    , "switch"
+    , "type"
+    , "var"
+    ]
+
+cKeywords : List String
+cKeywords =
+    [ "auto"
+    , "break"
+    , "case"
+    , "char"
+    , "const"
+    , "continue"
+    , "default"
+    , "do"
+    , "double"
+    , "else"
+    , "enum"
+    , "extern"
+    , "float"
+    , "for"
+    , "goto"
+    , "if"
+    , "int"
+    , "long"
+    , "register"
+    , "return"
+    , "short"
+    , "signed"
+    , "sizeof"
+    , "static"
+    , "struct"
+    , "switch"
+    , "typedef"
+    , "union"
+    , "unsigned"
+    , "void"
+    , "volatile"
+    , "while"
+    ]
