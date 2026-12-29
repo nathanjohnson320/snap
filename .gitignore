@@ -2,7 +2,4 @@
 /gen/
 /docs/
 selm.lock
-/native/target/
-/native/ebin/
-/native/priv/
 *.png

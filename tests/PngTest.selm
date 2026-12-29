@@ -1,0 +1,127 @@
+module PngTest exposing (tests)
+
+import Array
+import Bytes exposing (Endianness(..))
+import Bytes.Decode as Decode
+import Bytes.Encode as Encode
+import Expect
+import Snap.Png as Png
+import Snap.Render as Render
+import Test exposing (Test, describe, test)
+
+
+tests : Test ()
+tests =
+    describe "Snap.Png"
+        ()
+        [ test "writes PNG magic bytes"
+            (\_ctx ->
+                Expect.equal (Just signature) (Decode.decode (Decode.bytes 8) (samplePng 4 4))
+            )
+        , test "encodes IHDR at the requested 2x layout size"
+            (\_ctx ->
+                let
+                    window =
+                        Render.layout
+                            { title = "Main.selm"
+                            , lang = "selm"
+                            , source = "main = 1\n"
+                            , lineNumbers = True
+                            }
+
+                    png =
+                        samplePng (window.width * 2) (window.height * 2)
+                in
+                case Decode.decode headerDecoder png of
+                    Just header ->
+                        Expect.all
+                            [ Expect.equal (window.width * 2) header.width
+                            , Expect.equal (window.height * 2) header.height
+                            , Expect.equal 8 header.bitDepth
+                            ]
+
+                    Nothing ->
+                        Expect.fail "PNG header could not be decoded"
+            )
+        , test "uses RGBA color type so alpha is present"
+            (\_ctx ->
+                case Decode.decode headerDecoder (samplePng 2 2) of
+                    Just header ->
+                        Expect.equal 6 header.colorType
+
+                    Nothing ->
+                        Expect.fail "PNG header could not be decoded"
+            )
+        ]
+
+
+samplePng : Int -> Int -> Bytes.Bytes
+samplePng width height =
+    Png.encode width
+        height
+        (Array.fromList
+            [ { r = 0, g = 0, b = 0, a = 0 }
+            , { r = 30, g = 30, b = 30, a = 255 }
+            ]
+        )
+
+
+signature : Bytes.Bytes
+signature =
+    Encode.encode
+        (Encode.sequence
+            [ Encode.unsignedInt8 137
+            , Encode.unsignedInt8 80
+            , Encode.unsignedInt8 78
+            , Encode.unsignedInt8 71
+            , Encode.unsignedInt8 13
+            , Encode.unsignedInt8 10
+            , Encode.unsignedInt8 26
+            , Encode.unsignedInt8 10
+            ]
+        )
+
+
+type alias Header =
+    { width : Int
+    , height : Int
+    , bitDepth : Int
+    , colorType : Int
+    }
+
+
+headerDecoder : Decode.Decoder Header
+headerDecoder =
+    Decode.bytes 8
+        |> Decode.andThen
+            (\_sig ->
+                Decode.unsignedInt32 BE
+                    |> Decode.andThen
+                        (\_len ->
+                            Decode.bytes 4
+                                |> Decode.andThen
+                                    (\_kind ->
+                                        Decode.unsignedInt32 BE
+                                            |> Decode.andThen
+                                                (\width ->
+                                                    Decode.unsignedInt32 BE
+                                                        |> Decode.andThen
+                                                            (\height ->
+                                                                Decode.unsignedInt8
+                                                                    |> Decode.andThen
+                                                                        (\bitDepth ->
+                                                                            Decode.unsignedInt8
+                                                                                |> Decode.map
+                                                                                    (\colorType ->
+                                                                                        { width = width
+                                                                                        , height = height
+                                                                                        , bitDepth = bitDepth
+                                                                                        , colorType = colorType
+                                                                                        }
+                                                                                    )
+                                                                        )
+                                                            )
+                                                )
+                                    )
+                        )
+            )

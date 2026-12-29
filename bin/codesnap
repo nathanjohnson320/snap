@@ -5,7 +5,7 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 export CODESNAP_CWD="${CODESNAP_CWD:-$PWD}"
 
 run_selm() {
-    if command -v erl >/dev/null 2>&1 && command -v erlc >/dev/null 2>&1; then
+    if erl -noshell -eval 'halt().' >/dev/null 2>&1 && erlc -version >/dev/null 2>&1; then
         selm snap "$@"
     elif command -v mise >/dev/null 2>&1; then
         mise x erlang@29.1 -- selm snap "$@"
@@ -16,10 +16,6 @@ run_selm() {
 }
 
 cd "$ROOT"
-
-if [ ! -f "$ROOT/native/ebin/codesnap_raster.beam" ] || [ ! -f "$ROOT/native/ebin/codesnap_raster.so" ]; then
-    "$ROOT/scripts/build-native.sh"
-fi
 
 # `selm snap --help` is intercepted by Selm's own help. Print usage ourselves.
 for arg in "$@"; do

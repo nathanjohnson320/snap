@@ -1,0 +1,115 @@
+module Snap.Png exposing (Pixel, encode)
+
+{-| Encode an RGBA framebuffer as a PNG.
+-}
+
+import Array exposing (Array)
+import Bytes exposing (Bytes, Endianness(..))
+import Bytes.Encode as Encode
+import List
+import Maybe
+
+type alias Pixel =
+    { r : Int
+    , g : Int
+    , b : Int
+    , a : Int
+    }
+
+encode : Int -> Int -> Array Pixel -> Bytes
+encode width height pixels =
+    let
+        raw =
+            scanlines width height pixels 0 []
+
+        ihdr =
+            Encode.encode
+                (Encode.sequence
+                    [ Encode.unsignedInt32 BE width
+                    , Encode.unsignedInt32 BE height
+                    , Encode.unsignedInt8 8
+                    , Encode.unsignedInt8 6
+                    , Encode.unsignedInt8 0
+                    , Encode.unsignedInt8 0
+                    , Encode.unsignedInt8 0
+                    ])
+    in
+    Encode.encode
+        (Encode.sequence
+            [ Encode.bytes signature
+            , chunk "IHDR" ihdr
+            , chunk "IDAT" (compress raw)
+            , chunk "IEND" empty
+            ])
+
+signature : Bytes
+signature =
+    Encode.encode
+        (Encode.sequence
+            [ Encode.unsignedInt8 137
+            , Encode.unsignedInt8 80
+            , Encode.unsignedInt8 78
+            , Encode.unsignedInt8 71
+            , Encode.unsignedInt8 13
+            , Encode.unsignedInt8 10
+            , Encode.unsignedInt8 26
+            , Encode.unsignedInt8 10
+            ])
+
+empty : Bytes
+empty =
+    Encode.encode (Encode.sequence [])
+
+chunk : String -> Bytes -> Encode.Encoder
+chunk kind data =
+    let
+        kindBytes =
+            Encode.encode (Encode.string kind)
+
+        payload =
+            Encode.encode (Encode.sequence [ Encode.bytes kindBytes, Encode.bytes data ])
+    in
+    Encode.sequence
+        [ Encode.unsignedInt32 BE (Bytes.width data)
+        , Encode.bytes payload
+        , Encode.unsignedInt32 BE (crc32 payload)
+        ]
+
+scanlines : Int -> Int -> Array Pixel -> Int -> List Encode.Encoder -> Bytes
+scanlines width height pixels y acc =
+    if y >= height then
+        Encode.encode (Encode.sequence (List.reverse acc))
+
+    else
+        let
+            row =
+                rowBytes width pixels (y * width) 0 []
+        in
+        scanlines width height pixels (y + 1) (row :: Encode.unsignedInt8 0 :: acc)
+
+rowBytes : Int -> Array Pixel -> Int -> Int -> List Encode.Encoder -> Encode.Encoder
+rowBytes width pixels index x acc =
+    if x >= width then
+        Encode.sequence (List.reverse acc)
+
+    else
+        let
+            pixel =
+                pixelAt pixels index
+
+            next =
+                Encode.unsignedInt8 pixel.a :: Encode.unsignedInt8 pixel.b :: Encode.unsignedInt8 pixel.g :: Encode.unsignedInt8 pixel.r :: acc
+        in
+        rowBytes width pixels (index + 1) (x + 1) next
+
+pixelAt : Array Pixel -> Int -> Pixel
+pixelAt pixels index =
+    Maybe.withDefault { r = 0, g = 0, b = 0, a = 0 } (Array.get index pixels)
+
+compress : Bytes -> Bytes
+compress =
+    erlang "zlib" "compress"
+
+crc32 : Bytes -> Int
+crc32 =
+    erlang "erlang" "crc32"

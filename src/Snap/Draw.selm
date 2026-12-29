@@ -1,0 +1,332 @@
+module Snap.Draw exposing (paint)
+
+{-| Paint a laid-out editor window onto a 2x RGBA canvas.
+-}
+
+import Array exposing (Array)
+import List
+import Maybe
+import Snap.Font as Font exposing (Font, Glyph)
+import Snap.Png as Png exposing (Pixel)
+import Snap.Render as Render exposing (Layout, Run)
+import String
+import Tuple
+
+scale : Int
+scale =
+    2
+
+paint : Layout -> Font -> (Array Pixel, Font)
+paint layout font =
+    let
+        width =
+            layout.width * scale
+
+        height =
+            layout.height * scale
+
+        prepared =
+            prepareFont layout font
+
+        base =
+            Array.initialize (width * height) (\index -> shapePixel layout (modBy width index) (index // width))
+    in
+    (blitText layout prepared base, prepared)
+
+prepareFont : Layout -> Font -> Font
+prepareFont layout font =
+    let
+        titleFont =
+            cacheText 24 layout.title font
+
+        numberFont =
+            if layout.lineNumbers then
+                cacheText 28 "0123456789" titleFont
+
+            else
+                titleFont
+    in
+    List.foldl (\runs acc -> List.foldl (\run inner -> cacheText 28 run.text inner) acc runs) numberFont layout.lines
+
+cacheText : Int -> String -> Font -> Font
+cacheText size text font =
+    String.foldl (\ch acc -> Tuple.second (Font.glyph size ch acc)) font text
+
+shapePixel : Layout -> Int -> Int -> Pixel
+shapePixel layout x y =
+    let
+        pane =
+            roundedRect (toFloat (Render.containerPad * scale)) (toFloat (Render.containerPad * scale)) (toFloat (layout.windowWidth * scale)) (toFloat (layout.windowHeight * scale)) 16 (toFloat x + 0.5) (toFloat y + 0.5)
+    in
+    case trafficLight layout x y of
+        Just light ->
+            light
+
+        Nothing ->
+            blend clear pane 30 30 30
+
+trafficLight : Layout -> Int -> Int -> Maybe Pixel
+trafficLight _ x y =
+    let
+        cy =
+            toFloat ((Render.containerPad + 20) * scale)
+
+        px =
+            toFloat x + 0.5
+
+        py =
+            toFloat y + 0.5
+
+        red =
+            circle (toFloat ((Render.containerPad + 28) * scale)) cy 12 px py
+
+        yellow =
+            circle (toFloat ((Render.containerPad + 48) * scale)) cy 12 px py
+
+        green =
+            circle (toFloat ((Render.containerPad + 68) * scale)) cy 12 px py
+    in
+    if red > 0 then
+        Just (blend clear red 255 95 90)
+
+    else if yellow > 0 then
+        Just (blend clear yellow 255 190 46)
+
+    else if green > 0 then
+        Just (blend clear green 42 202 68)
+
+    else
+        Nothing
+
+blitText : Layout -> Font -> Array Pixel -> Array Pixel
+blitText layout font canvas =
+    let
+        withTitle =
+            blitCentered layout.title 24 (titleY layout) (157, 165, 180) layout font canvas
+
+        withNumbers =
+            if layout.lineNumbers then
+                blitNumbers layout font withTitle
+
+            else
+                withTitle
+    in
+    List.foldl (\(index, runs) acc -> blitLine layout font index runs acc) withNumbers (List.indexedMap Tuple.pair layout.lines)
+
+titleY : Layout -> Int
+titleY _ =
+    (Render.containerPad + 24) * scale
+
+blitCentered : String -> Int -> Int -> (Int, Int, Int) -> Layout -> Font -> Array Pixel -> Array Pixel
+blitCentered text size baseline color layout font canvas =
+    let
+        textWidth =
+            measure size text font
+
+        originX =
+            Render.containerPad * scale + (layout.windowWidth * scale - textWidth) // 2
+    in
+    Tuple.first (blitString text size originX baseline color layout font canvas False)
+
+measure : Int -> String -> Font -> Int
+measure size text font =
+    String.foldl
+        (\ch acc ->
+            let
+                (glyph, _) =
+                    Font.glyph size ch font
+            in
+            acc + glyph.advance
+        )
+        0
+        text
+
+blitNumbers : Layout -> Font -> Array Pixel -> Array Pixel
+blitNumbers layout font canvas =
+    List.foldl
+        (\index acc ->
+            let
+                label =
+                    String.fromInt (index + 1)
+
+                baseline =
+                    (Render.windowPad + Render.titleBar + index * Render.lineHeight + 16) * scale
+
+                right =
+                    (Render.containerPad + Render.windowPad + layout.numberWidth - 8) * scale
+
+                originX =
+                    right - measure 28 label font
+            in
+            Tuple.first (blitString label 28 originX baseline (133, 133, 133) layout font acc False)
+        )
+        canvas
+        (List.range 0 (List.length layout.lines - 1))
+
+blitLine : Layout -> Font -> Int -> List Run -> Array Pixel -> Array Pixel
+blitLine layout font index runs canvas =
+    let
+        baseline =
+            (Render.windowPad + Render.titleBar + index * Render.lineHeight + 16) * scale
+
+        originX =
+            (Render.containerPad + Render.windowPad + layout.numberWidth) * scale
+    in
+    Tuple.first
+        (List.foldl
+            (\run (pixels, col) ->
+                let
+                    (next, _) =
+                        blitString run.text 28 (originX + col * Render.charWidth * scale) baseline (Render.color run.kind) layout font pixels True
+                in
+                (next, col + String.length run.text)
+            )
+            (canvas, 0)
+            runs)
+
+blitString : String -> Int -> Int -> Int -> (Int, Int, Int) -> Layout -> Font -> Array Pixel -> Bool -> (Array Pixel, Int)
+blitString text size originX baseline color layout font canvas grid =
+    String.foldl
+        (\ch (pixels, x) ->
+            let
+                (glyph, _) =
+                    Font.glyph size ch font
+
+                step =
+                    if grid then
+                        Render.charWidth * scale
+
+                    else
+                        glyph.advance
+            in
+            (blitGlyph glyph x baseline color layout pixels, x + step)
+        )
+        (canvas, originX)
+        text
+
+blitGlyph : Glyph -> Int -> Int -> (Int, Int, Int) -> Layout -> Array Pixel -> Array Pixel
+blitGlyph glyph originX baseline (red, green, blue) layout canvas =
+    if glyph.width <= 0 || glyph.height <= 0 then
+        canvas
+
+    else
+        List.foldl
+            (\row acc ->
+                List.foldl
+                    (\col inner ->
+                        let
+                            cover =
+                                Maybe.withDefault 0 (Array.get (row * glyph.width + col) glyph.coverage)
+
+                            x =
+                                originX + glyph.left + col
+
+                            y =
+                                baseline - glyph.top + row
+                        in
+                        if cover <= 0 || x < 0 || y < 0 || x >= layout.width * scale || y >= layout.height * scale then
+                            inner
+
+                        else
+                            Array.set (y * layout.width * scale + x) (blend (Maybe.withDefault clear (Array.get (y * layout.width * scale + x) inner)) cover red green blue) inner
+                    )
+                    acc
+                    (List.range 0 (glyph.width - 1))
+            )
+            canvas
+            (List.range 0 (glyph.height - 1))
+
+roundedRect : Float -> Float -> Float -> Float -> Float -> Float -> Float -> Int
+roundedRect x y width height radius px py =
+    let
+        cx =
+            x + width / 2
+
+        cy =
+            y + height / 2
+
+        qx =
+            abs (px - cx) - (width / 2 - radius)
+
+        qy =
+            abs (py - cy) - (height / 2 - radius)
+
+        outside =
+            sqrt (maxF qx 0 * maxF qx 0 + maxF qy 0 * maxF qy 0)
+
+        inside =
+            minF (maxF qx qy) 0
+
+        dist =
+            outside + inside - radius
+
+        coverage =
+            clamp01 (0.5 - dist)
+    in
+    round (coverage * 255)
+
+circle : Float -> Float -> Float -> Float -> Float -> Int
+circle cx cy radius px py =
+    let
+        dist =
+            sqrt ((px - cx) * (px - cx) + (py - cy) * (py - cy)) - radius
+    in
+    round (clamp01 (0.5 - dist) * 255)
+
+clear : Pixel
+clear =
+    { r = 0, g = 0, b = 0, a = 0 }
+
+blend : Pixel -> Int -> Int -> Int -> Int -> Pixel
+blend dest cover red green blue =
+    let
+        srcA =
+            cover
+
+        outA =
+            srcA + dest.a * (255 - srcA) // 255
+    in
+    { r = mix red dest.r srcA dest.a outA
+    , g = mix green dest.g srcA dest.a outA
+    , b = mix blue dest.b srcA dest.a outA
+    , a = outA
+    }
+
+mix : Int -> Int -> Int -> Int -> Int -> Int
+mix src dst srcA dstA outA =
+    if outA <= 0 then
+        0
+
+    else
+        (src * srcA + dst * dstA * (255 - srcA) // 255) // outA
+
+clamp01 : Float -> Float
+clamp01 value =
+    if value < 0 then
+        0
+
+    else if value > 1 then
+        1
+
+    else
+        value
+
+maxF : Float -> Float -> Float
+maxF a b =
+    if a > b then
+        a
+
+    else
+        b
+
+minF : Float -> Float -> Float
+minF a b =
+    if a < b then
+        a
+
+    else
+        b
+
+modBy : Int -> Int -> Int
+modBy modulus value =
+    value - value // modulus * modulus

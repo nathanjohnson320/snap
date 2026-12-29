@@ -1,6 +1,7 @@
 module RenderTest exposing (tests)
 
 import Expect
+import List
 import Snap.Render as Render
 import String
 import Test exposing (Test, describe, test)
@@ -10,41 +11,53 @@ tests : Test ()
 tests =
     describe "Snap.Render"
         ()
-        [ test "draws a window with the file title and source"
+        [ test "lays out a window with the file title and source"
             (\_ctx ->
                 let
-                    svg =
-                        Render.snapshot
+                    window =
+                        Render.layout
                             { title = "Main.selm"
                             , lang = "selm"
                             , source = "module Main exposing (main)\n"
                             , lineNumbers = True
                             }
+
+                    sourceText =
+                        window.lines
+                            |> List.concat
+                            |> List.map .text
+                            |> String.join ""
                 in
                 Expect.all
-                    [ Expect.true (String.contains "<svg" svg)
-                    , Expect.true (String.contains "Main.selm" svg)
-                    , Expect.true (String.contains "module" svg)
-                    , Expect.false (String.contains "#abb8c3" svg)
-                    , Expect.true (String.contains ">1</text>" svg)
+                    [ Expect.equal "Main.selm" window.title
+                    , Expect.true (String.contains "module" sourceText)
+                    , Expect.equal True window.lineNumbers
+                    , Expect.true (window.width > 0)
+                    , Expect.true (window.height > 0)
                     ]
             )
-        , test "escapes XML in the source"
+        , test "keeps source text and hides line numbers when asked"
             (\_ctx ->
                 let
-                    svg =
-                        Render.snapshot
+                    window =
+                        Render.layout
                             { title = "a<b>.txt"
                             , lang = "plain"
                             , source = "a < b && c > d"
                             , lineNumbers = False
                             }
+
+                    sourceText =
+                        window.lines
+                            |> List.concat
+                            |> List.map .text
+                            |> String.join ""
                 in
                 Expect.all
-                    [ Expect.true (String.contains "a&lt;b&gt;.txt" svg)
-                    , Expect.true (String.contains "&lt;" svg)
-                    , Expect.true (String.contains "&gt;" svg)
-                    , Expect.false (String.contains ">1</text>" svg)
+                    [ Expect.equal "a<b>.txt" window.title
+                    , Expect.true (String.contains "a < b && c > d" sourceText)
+                    , Expect.equal False window.lineNumbers
+                    , Expect.equal 0 window.numberWidth
                     ]
             )
         ]

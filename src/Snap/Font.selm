@@ -1,0 +1,980 @@
+module Snap.Font exposing (Font, Glyph, glyph, parse)
+
+{-| TrueType loader and glyph rasterizer for the bundled JetBrains Mono face.
+-}
+
+import Array exposing (Array)
+import Bitwise
+import Bytes exposing (Bytes, Endianness(..))
+import Bytes.Decode as Decode
+import Bytes.Encode as Encode
+import Char
+import Dict exposing (Dict)
+import List
+import Maybe
+import String
+
+type alias Font =
+    { bytes : Bytes
+    , unitsPerEm : Int
+    , locaFormat : Int
+    , numGlyphs : Int
+    , numHMetrics : Int
+    , cmap : Int
+    , glyf : Int
+    , loca : Int
+    , hmtx : Int
+    , cache : Dict (Int, Int) Glyph
+    }
+
+type alias Glyph =
+    { width : Int
+    , height : Int
+    , left : Int
+    , top : Int
+    , advance : Int
+    , coverage : Array Int
+    }
+
+type alias Point =
+    { x : Float
+    , y : Float
+    , on : Bool
+    }
+
+type alias Edge =
+    { x0 : Float
+    , y0 : Float
+    , x1 : Float
+    , y1 : Float
+    }
+
+parse : Bytes -> Result String Font
+parse bytes =
+    case tables bytes 0 (u16 bytes 4) [] of
+        Err message ->
+            Err message
+
+        Ok found ->
+            case lookup found "head" of
+                Nothing ->
+                    Err "font is missing a required TrueType table"
+
+                Just head ->
+                    case lookup found "hhea" of
+                        Nothing ->
+                            Err "font is missing a required TrueType table"
+
+                        Just hhea ->
+                            case lookup found "maxp" of
+                                Nothing ->
+                                    Err "font is missing a required TrueType table"
+
+                                Just maxp ->
+                                    case lookup found "cmap" of
+                                        Nothing ->
+                                            Err "font is missing a required TrueType table"
+
+                                        Just cmap ->
+                                            finishParse bytes found head hhea maxp cmap
+
+finishParse : Bytes -> List (String, Int) -> Int -> Int -> Int -> Int -> Result String Font
+finishParse bytes found head hhea maxp cmap =
+    case lookup found "glyf" of
+        Nothing ->
+            Err "font is missing a required TrueType table"
+
+        Just glyf ->
+            case lookup found "loca" of
+                Nothing ->
+                    Err "font is missing a required TrueType table"
+
+                Just loca ->
+                    case lookup found "hmtx" of
+                        Nothing ->
+                            Err "font is missing a required TrueType table"
+
+                        Just hmtx ->
+                            case cmapFormat4 bytes cmap of
+                                Nothing ->
+                                    Err "font cmap format 4 is missing"
+
+                                Just cmapOffset ->
+                                    Ok
+                                        { bytes = bytes
+                                        , unitsPerEm = max 1 (u16 bytes (head + 18))
+                                        , locaFormat = i16 bytes (head + 50)
+                                        , numGlyphs = u16 bytes (maxp + 4)
+                                        , numHMetrics = u16 bytes (hhea + 34)
+                                        , cmap = cmapOffset
+                                        , glyf = glyf
+                                        , loca = loca
+                                        , hmtx = hmtx
+                                        , cache = Dict.empty
+                                        }
+
+glyph : Int -> Char -> Font -> (Glyph, Font)
+glyph size char font =
+    let
+        key =
+            (size, Char.toCode char)
+    in
+    case Dict.get key font.cache of
+        Just cached ->
+            (cached, font)
+
+        Nothing ->
+            let
+                raster =
+                    rasterize size char font
+            in
+            (raster, { font | cache = Dict.insert key raster font.cache })
+
+tables : Bytes -> Int -> Int -> List (String, Int) -> Result String (List (String, Int))
+tables bytes index count acc =
+    if index >= count then
+        Ok acc
+
+    else
+        let
+            entry =
+                12 + index * 16
+
+            tag =
+                tagAt bytes entry
+        in
+        tables bytes (index + 1) count ((tag, u32 bytes (entry + 8)) :: acc)
+
+lookup : List (String, Int) -> String -> Maybe Int
+lookup found tag =
+    case found of
+        [] ->
+            Nothing
+
+        (name, offset) :: rest ->
+            if name == tag then
+                Just offset
+
+            else
+                lookup rest tag
+
+cmapFormat4 : Bytes -> Int -> Maybe Int
+cmapFormat4 bytes cmap =
+    cmapFormat4Help bytes cmap 0 (u16 bytes (cmap + 2))
+
+cmapFormat4Help : Bytes -> Int -> Int -> Int -> Maybe Int
+cmapFormat4Help bytes cmap index count =
+    if index >= count then
+        Nothing
+
+    else
+        let
+            entry =
+                cmap + 4 + index * 8
+
+            platform =
+                u16 bytes entry
+
+            encoding =
+                u16 bytes (entry + 2)
+
+            offset =
+                cmap + u32 bytes (entry + 4)
+        in
+        if platform == 3 && encoding == 1 || platform == 0 && encoding == 3 then
+            if u16 bytes offset == 4 then
+                Just offset
+
+            else
+                cmapFormat4Help bytes cmap (index + 1) count
+
+        else
+            cmapFormat4Help bytes cmap (index + 1) count
+
+rasterize : Int -> Char -> Font -> Glyph
+rasterize size char font =
+    let
+        glyphId =
+            cmapGlyph font (Char.toCode char)
+
+        advance =
+            scale font size (hAdvance font glyphId)
+
+        contours =
+            scaleContours font size (glyphContours font glyphId 0)
+    in
+    paintGlyph size advance contours
+
+cmapGlyph : Font -> Int -> Int
+cmapGlyph font code =
+    let
+        cmap =
+            font.cmap
+
+        bytes =
+            font.bytes
+
+        segCount =
+            u16 bytes (cmap + 6) // 2
+    in
+    cmapSearch font code 0 segCount
+
+cmapSearch : Font -> Int -> Int -> Int -> Int
+cmapSearch font code index segCount =
+    if index >= segCount then
+        0
+
+    else
+        let
+            bytes =
+                font.bytes
+
+            cmap =
+                font.cmap
+
+            endCode =
+                u16 bytes (cmap + 14 + index * 2)
+
+            startCode =
+                u16 bytes (cmap + 16 + segCount * 2 + index * 2)
+        in
+        if code < startCode || code > endCode then
+            cmapSearch font code (index + 1) segCount
+
+        else
+            let
+                idDelta =
+                    i16 bytes (cmap + 16 + segCount * 4 + index * 2)
+
+                rangeOffsetPos =
+                    cmap + 16 + segCount * 6 + index * 2
+
+                rangeOffset =
+                    u16 bytes rangeOffsetPos
+            in
+            if rangeOffset == 0 then
+                mod65536 (code + idDelta)
+
+            else
+                let
+                    glyphIndex =
+                        u16 bytes (rangeOffsetPos + rangeOffset + (code - startCode) * 2)
+                in
+                if glyphIndex == 0 then
+                    0
+
+                else
+                    mod65536 (glyphIndex + idDelta)
+
+hAdvance : Font -> Int -> Int
+hAdvance font glyphId =
+    if glyphId < font.numHMetrics then
+        u16 font.bytes (font.hmtx + glyphId * 4)
+
+    else
+        u16 font.bytes (font.hmtx + (font.numHMetrics - 1) * 4)
+
+glyphContours : Font -> Int -> Int -> List (List Point)
+glyphContours font glyphId depth =
+    if depth > 8 || glyphId < 0 || glyphId >= font.numGlyphs then
+        []
+
+    else
+        let
+            start =
+                locaOffset font glyphId
+
+            stop =
+                locaOffset font (glyphId + 1)
+        in
+        if stop <= start then
+            []
+
+        else
+            let
+                offset =
+                    font.glyf + start
+
+                contours =
+                    i16 font.bytes offset
+            in
+            if contours >= 0 then
+                simpleGlyph font offset contours
+
+            else
+                compositeGlyph font offset depth
+
+locaOffset : Font -> Int -> Int
+locaOffset font glyphId =
+    if font.locaFormat == 0 then
+        u16 font.bytes (font.loca + glyphId * 2) * 2
+
+    else
+        u32 font.bytes (font.loca + glyphId * 4)
+
+simpleGlyph : Font -> Int -> Int -> List (List Point)
+simpleGlyph font offset contours =
+    if contours == 0 then
+        []
+
+    else
+        let
+            endPts =
+                readEndPts font.bytes (offset + 10) contours []
+
+            instructionBytes =
+                u16 font.bytes (offset + 10 + contours * 2)
+
+            flagStart =
+                offset + 12 + contours * 2 + instructionBytes
+
+            pointCount =
+                lastEnd endPts + 1
+
+            flags =
+                readFlags font.bytes flagStart pointCount []
+
+            xStart =
+                flagStart + flagByteCount font.bytes flagStart pointCount
+
+            xs =
+                readCoords font.bytes xStart flags True [] 0
+
+            yStart =
+                xStart + coordBytes flags True
+
+            ys =
+                readCoords font.bytes yStart flags False [] 0
+
+            points =
+                zipPoints xs ys flags
+        in
+        splitContours points endPts 0 []
+
+readEndPts : Bytes -> Int -> Int -> List Int -> List Int
+readEndPts bytes offset count acc =
+    if count <= 0 then
+        List.reverse acc
+
+    else
+        readEndPts bytes (offset + 2) (count - 1) (u16 bytes offset :: acc)
+
+lastEnd : List Int -> Int
+lastEnd ends =
+    case List.reverse ends of
+        last :: _ ->
+            last
+
+        [] ->
+            -1
+
+flagByteCount : Bytes -> Int -> Int -> Int
+flagByteCount bytes offset remaining =
+    if remaining <= 0 then
+        0
+
+    else
+        let
+            flag =
+                u8 bytes offset
+        in
+        if bitAnd flag 8 /= 0 then
+            let
+                repeats =
+                    u8 bytes (offset + 1)
+            in
+            2 + flagByteCount bytes (offset + 2) (remaining - repeats - 1)
+
+        else
+            1 + flagByteCount bytes (offset + 1) (remaining - 1)
+
+readFlags : Bytes -> Int -> Int -> List Int -> List Int
+readFlags bytes offset remaining acc =
+    if remaining <= 0 then
+        List.reverse acc
+
+    else
+        let
+            flag =
+                u8 bytes offset
+        in
+        if bitAnd flag 8 /= 0 then
+            let
+                repeats =
+                    u8 bytes (offset + 1)
+
+                repeated =
+                    repeatFlag flag (repeats + 1) []
+            in
+            readFlags bytes (offset + 2) (remaining - repeats - 1) (List.reverse repeated ++ acc)
+
+        else
+            readFlags bytes (offset + 1) (remaining - 1) (flag :: acc)
+
+repeatFlag : Int -> Int -> List Int -> List Int
+repeatFlag flag count acc =
+    if count <= 0 then
+        acc
+
+    else
+        repeatFlag flag (count - 1) (flag :: acc)
+
+readCoords : Bytes -> Int -> List Int -> Bool -> List Int -> Int -> List Int
+readCoords bytes offset flags isX acc current =
+    case flags of
+        [] ->
+            List.reverse acc
+
+        flag :: rest ->
+            let
+                shortBit =
+                    if isX then
+                        2
+
+                    else
+                        4
+
+                sameBit =
+                    if isX then
+                        16
+
+                    else
+                        32
+            in
+            if bitAnd flag shortBit /= 0 then
+                let
+                    raw =
+                        u8 bytes offset
+
+                    delta =
+                        if bitAnd flag sameBit /= 0 then
+                            raw
+
+                        else
+                            negate raw
+                in
+                readCoords bytes (offset + 1) rest isX (current + delta :: acc) (current + delta)
+
+            else if bitAnd flag sameBit /= 0 then
+                readCoords bytes offset rest isX (current :: acc) current
+
+            else
+                let
+                    delta =
+                        i16 bytes offset
+                in
+                readCoords bytes (offset + 2) rest isX (current + delta :: acc) (current + delta)
+
+coordBytes : List Int -> Bool -> Int
+coordBytes flags isX =
+    List.foldl
+        (\flag acc ->
+            let
+                shortBit =
+                    if isX then
+                        2
+
+                    else
+                        4
+
+                sameBit =
+                    if isX then
+                        16
+
+                    else
+                        32
+            in
+            if bitAnd flag shortBit /= 0 then
+                acc + 1
+
+            else if bitAnd flag sameBit /= 0 then
+                acc
+
+            else
+                acc + 2
+        )
+        0
+        flags
+
+zipPoints : List Int -> List Int -> List Int -> List Point
+zipPoints xs ys flags =
+    case (xs, ys, flags) of
+        (x :: xrest, y :: yrest, flag :: frest) ->
+            { x = toFloat x, y = toFloat y, on = bitAnd flag 1 /= 0 } :: zipPoints xrest yrest frest
+
+        _ ->
+            []
+
+splitContours : List Point -> List Int -> Int -> List (List Point) -> List (List Point)
+splitContours points ends index acc =
+    case ends of
+        [] ->
+            List.reverse acc
+
+        end :: rest ->
+            let
+                count =
+                    end - index + 1
+            in
+            splitContours (List.drop count points) rest (end + 1) (List.take count points :: acc)
+
+compositeGlyph : Font -> Int -> Int -> List (List Point)
+compositeGlyph font offset depth =
+    compositeHelp font (offset + 10) depth []
+
+compositeHelp : Font -> Int -> Int -> List (List Point) -> List (List Point)
+compositeHelp font offset depth acc =
+    let
+        flags =
+            u16 font.bytes offset
+
+        glyphId =
+            u16 font.bytes (offset + 2)
+
+        words =
+            bitAnd flags 1 /= 0
+
+        argsXY =
+            bitAnd flags 2 /= 0
+
+        (dx, dy, afterArgs) =
+            if words then
+                (i16 font.bytes (offset + 4), i16 font.bytes (offset + 6), offset + 8)
+
+            else
+                (i8 font.bytes (offset + 4), i8 font.bytes (offset + 5), offset + 6)
+
+        transform =
+            compositeScale font.bytes flags afterArgs
+
+        child =
+            glyphContours font glyphId (depth + 1)
+
+        placed =
+            if argsXY then
+                transformContours child transform.a transform.b transform.c transform.d (toFloat dx) (toFloat dy)
+
+            else
+                child
+    in
+    if bitAnd flags 32 /= 0 then
+        compositeHelp font transform.next depth (placed ++ acc)
+
+    else
+        placed ++ acc
+
+type alias Transform =
+    { a : Float
+    , b : Float
+    , c : Float
+    , d : Float
+    , next : Int
+    }
+
+compositeScale : Bytes -> Int -> Int -> Transform
+compositeScale bytes flags offset =
+    if bitAnd flags 8 /= 0 then
+        let
+            scale =
+                f2dot14 bytes offset
+        in
+        { a = scale, b = 0, c = 0, d = scale, next = offset + 2 }
+
+    else if bitAnd flags 64 /= 0 then
+        { a = f2dot14 bytes offset
+        , b = 0
+        , c = 0
+        , d = f2dot14 bytes (offset + 2)
+        , next = offset + 4
+        }
+
+    else if bitAnd flags 128 /= 0 then
+        { a = f2dot14 bytes offset
+        , b = f2dot14 bytes (offset + 2)
+        , c = f2dot14 bytes (offset + 4)
+        , d = f2dot14 bytes (offset + 6)
+        , next = offset + 8
+        }
+
+    else
+        { a = 1, b = 0, c = 0, d = 1, next = offset }
+
+transformContours : List (List Point) -> Float -> Float -> Float -> Float -> Float -> Float -> List (List Point)
+transformContours contours a b c d dx dy =
+    List.map
+        (\contour ->
+            List.map
+                (\point ->
+                    { point
+                        | x = a * point.x + c * point.y + dx
+                        , y = b * point.x + d * point.y + dy
+                    }
+                )
+                contour
+        )
+        contours
+
+scaleContours : Font -> Int -> List (List Point) -> List (List Point)
+scaleContours font size contours =
+    let
+        factor =
+            toFloat size / toFloat font.unitsPerEm
+    in
+    List.map (\contour -> List.map (\point -> { point | x = point.x * factor, y = point.y * factor }) contour) contours
+
+scale : Font -> Int -> Int -> Int
+scale font size value =
+    round (toFloat value * toFloat size / toFloat font.unitsPerEm)
+
+paintGlyph : Int -> Int -> List (List Point) -> Glyph
+paintGlyph size advance contours =
+    let
+        edges =
+            List.concatMap (\contour -> contourEdges (flattenContour contour)) contours
+
+        bounds =
+            edgeBounds edges
+    in
+    case bounds of
+        Nothing ->
+            { width = 0
+            , height = 0
+            , left = 0
+            , top = 0
+            , advance = max advance (size // 2)
+            , coverage = Array.empty
+            }
+
+        Just box ->
+            let
+                left =
+                    floor box.minX - 1
+
+                top =
+                    ceiling box.maxY + 1
+
+                right =
+                    ceiling box.maxX + 1
+
+                bottom =
+                    floor box.minY - 1
+
+                width =
+                    max 1 (right - left)
+
+                height =
+                    max 1 (top - bottom)
+
+                coverage =
+                    Array.initialize (width * height)
+                        (\index ->
+                            let
+                                x =
+                                    left + modBy width index
+
+                                y =
+                                    top - index // width
+                            in
+                            coverageAt edges (toFloat x) (toFloat y)
+                        )
+            in
+            { width = width
+            , height = height
+            , left = left
+            , top = top
+            , advance = max advance 1
+            , coverage = coverage
+            }
+
+flattenContour : List Point -> List Point
+flattenContour points =
+    case impliedOnCurve points of
+        [] ->
+            []
+
+        prepared ->
+            flattenWalk prepared prepared []
+
+impliedOnCurve : List Point -> List Point
+impliedOnCurve points =
+    case points of
+        [] ->
+            []
+
+        first :: _ ->
+            impliedHelp points first []
+
+impliedHelp : List Point -> Point -> List Point -> List Point
+impliedHelp points first acc =
+    case points of
+        [] ->
+            closeImplied first (List.reverse acc)
+
+        point :: rest ->
+            case rest of
+                next :: _ ->
+                    if not point.on && not next.on then
+                        impliedHelp rest first (midpoint point next :: point :: acc)
+
+                    else
+                        impliedHelp rest first (point :: acc)
+
+                [] ->
+                    if not point.on && not first.on then
+                        List.reverse (midpoint point first :: point :: acc)
+
+                    else
+                        List.reverse (point :: acc)
+
+closeImplied : Point -> List Point -> List Point
+closeImplied _ points =
+    points
+
+midpoint : Point -> Point -> Point
+midpoint a b =
+    { x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, on = True }
+
+flattenWalk : List Point -> List Point -> List Point -> List Point
+flattenWalk original remaining acc =
+    case remaining of
+        [] ->
+            List.reverse acc
+
+        point :: rest ->
+            if point.on then
+                flattenWalk original rest (point :: acc)
+
+            else
+                case (lastOn acc, nextOn rest original) of
+                    (Just start, Just end) ->
+                        flattenWalk original rest (List.reverse (quadPoints start point end 0) ++ acc)
+
+                    _ ->
+                        flattenWalk original rest acc
+
+lastOn : List Point -> Maybe Point
+lastOn points =
+    case points of
+        point :: _ ->
+            Just point
+
+        [] ->
+            Nothing
+
+nextOn : List Point -> List Point -> Maybe Point
+nextOn rest original =
+    case rest of
+        point :: more ->
+            if point.on then
+                Just point
+
+            else
+                nextOn more original
+
+        [] ->
+            case original of
+                point :: _ ->
+                    Just point
+
+                [] ->
+                    Nothing
+
+quadPoints : Point -> Point -> Point -> Int -> List Point
+quadPoints start control end depth =
+    if depth > 5 || flatEnough start control end then
+        [ end ]
+
+    else
+        let
+            a =
+                midpoint start control
+
+            b =
+                midpoint control end
+
+            m =
+                midpoint a b
+        in
+        quadPoints start a m (depth + 1) ++ quadPoints m b end (depth + 1)
+
+flatEnough : Point -> Point -> Point -> Bool
+flatEnough start control end =
+    abs (start.x + end.x - 2 * control.x) + abs (start.y + end.y - 2 * control.y) < 0.35
+
+contourEdges : List Point -> List Edge
+contourEdges points =
+    case points of
+        [] ->
+            []
+
+        first :: _ ->
+            edgesHelp points first
+
+edgesHelp : List Point -> Point -> List Edge
+edgesHelp points first =
+    case points of
+        a :: b :: rest ->
+            { x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y } :: edgesHelp (b :: rest) first
+
+        last :: [] ->
+            [ { x0 = last.x, y0 = last.y, x1 = first.x, y1 = first.y } ]
+
+        _ ->
+            []
+
+type alias Bounds =
+    { minX : Float
+    , minY : Float
+    , maxX : Float
+    , maxY : Float
+    }
+
+edgeBounds : List Edge -> Maybe Bounds
+edgeBounds edges =
+    case edges of
+        [] ->
+            Nothing
+
+        first :: rest ->
+            Just
+                (List.foldl
+                    (\edge acc ->
+                        { minX = min acc.minX (min edge.x0 edge.x1)
+                        , minY = min acc.minY (min edge.y0 edge.y1)
+                        , maxX = max acc.maxX (max edge.x0 edge.x1)
+                        , maxY = max acc.maxY (max edge.y0 edge.y1)
+                        }
+                    )
+                    { minX = min first.x0 first.x1
+                    , minY = min first.y0 first.y1
+                    , maxX = max first.x0 first.x1
+                    , maxY = max first.y0 first.y1
+                    }
+                    rest)
+
+coverageAt : List Edge -> Float -> Float -> Int
+coverageAt edges x y =
+    let
+        hits =
+            List.foldl
+                (\sy acc ->
+                    List.foldl
+                        (\sx inner ->
+                            if inside edges (x + (toFloat sx + 0.5) / 4) (y + (toFloat sy + 0.5) / 4) then
+                                inner + 1
+
+                            else
+                                inner
+                        )
+                        acc
+                        [ 0, 1, 2, 3 ]
+                )
+                0
+                [ 0, 1, 2, 3 ]
+    in
+    hits * 255 // 16
+
+inside : List Edge -> Float -> Float -> Bool
+inside edges x y =
+    winding edges x y 0 /= 0
+
+winding : List Edge -> Float -> Float -> Int -> Int
+winding edges x y acc =
+    case edges of
+        [] ->
+            acc
+
+        edge :: rest ->
+            if edge.y0 <= y then
+                if edge.y1 > y && isLeft edge x y > 0 then
+                    winding rest x y (acc + 1)
+
+                else
+                    winding rest x y acc
+
+            else if edge.y1 <= y && isLeft edge x y < 0 then
+                winding rest x y (acc - 1)
+
+            else
+                winding rest x y acc
+
+isLeft : Edge -> Float -> Float -> Float
+isLeft edge x y =
+    (edge.x1 - edge.x0) * (y - edge.y0) - (x - edge.x0) * (edge.y1 - edge.y0)
+
+tagAt : Bytes -> Int -> String
+tagAt bytes offset =
+    String.fromList
+        [ Char.fromCode (u8 bytes offset)
+        , Char.fromCode (u8 bytes (offset + 1))
+        , Char.fromCode (u8 bytes (offset + 2))
+        , Char.fromCode (u8 bytes (offset + 3))
+        ]
+
+u8 : Bytes -> Int -> Int
+u8 bytes offset =
+    Maybe.withDefault 0 (Decode.decode Decode.unsignedInt8 (part offset 1 bytes))
+
+i8 : Bytes -> Int -> Int
+i8 bytes offset =
+    let
+        value =
+            u8 bytes offset
+    in
+    if value >= 128 then
+        value - 256
+
+    else
+        value
+
+u16 : Bytes -> Int -> Int
+u16 bytes offset =
+    Maybe.withDefault 0 (Decode.decode (Decode.unsignedInt16 BE) (part offset 2 bytes))
+
+i16 : Bytes -> Int -> Int
+i16 bytes offset =
+    let
+        value =
+            u16 bytes offset
+    in
+    if value >= 32768 then
+        value - 65536
+
+    else
+        value
+
+u32 : Bytes -> Int -> Int
+u32 bytes offset =
+    Maybe.withDefault 0 (Decode.decode (Decode.unsignedInt32 BE) (part offset 4 bytes))
+
+f2dot14 : Bytes -> Int -> Float
+f2dot14 bytes offset =
+    toFloat (i16 bytes offset) / 16384
+
+part : Int -> Int -> Bytes -> Bytes
+part offset length bytes =
+    if offset < 0 || length <= 0 || offset + length > Bytes.width bytes then
+        emptyBytes
+
+    else
+        binaryPart bytes offset length
+
+emptyBytes : Bytes
+emptyBytes =
+    Encode.encode (Encode.sequence [])
+
+binaryPart : Bytes -> Int -> Int -> Bytes
+binaryPart =
+    erlang "binary" "part"
+
+mod65536 : Int -> Int
+mod65536 n =
+    n - n // 65536 * 65536
+
+modBy : Int -> Int -> Int
+modBy modulus value =
+    value - value // modulus * modulus
+
+bitAnd : Int -> Int -> Int
+bitAnd =
+    Bitwise.and

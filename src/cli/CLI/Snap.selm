@@ -12,6 +12,7 @@ import Platform
 import Platform.Cmd as Cmd exposing (Cmd)
 import Platform.Sub as Sub
 import Snap.Args as Args
+import Snap.Font as Font
 import Snap.Raster as Raster
 import Snap.Render as Render
 import Task
@@ -39,12 +40,7 @@ init args =
             ({ options = Nothing, output = "" }, Platform.exit (always 1 (Logger.error "snap" message)))
 
         Ok options ->
-            case Raster.ensureLoaded () of
-                Err message ->
-                    ({ options = Just options, output = resolve options.output }, Platform.exit (always 1 (Logger.error "snap" message)))
-
-                Ok () ->
-                    ({ options = Just options, output = resolve options.output }, Task.attempt GotSource (File.read (resolve options.input)))
+            ({ options = Just options, output = resolve options.output }, Task.attempt GotSource (File.read (resolve options.input)))
 
 update : Msg -> Model -> (Model, Cmd Msg)
 update msg model =
@@ -77,21 +73,27 @@ renderAndWrite model source =
             fail model "missing options"
 
         Just options ->
-            let
-                svg =
-                    Render.snapshot
-                        { title = Path.basename options.input
-                        , lang = options.lang
-                        , source = source
-                        , lineNumbers = options.lineNumbers
-                        }
-            in
-            case Raster.svgToPng svg of
-                Err reason ->
-                    fail model reason
+            (model, Task.attempt Wrote (writeSnapshot options model.output source))
 
-                Ok png ->
-                    (model, Task.attempt Wrote (File.write model.output png))
+writeSnapshot : Args.Options -> String -> String -> Task File.Error ()
+writeSnapshot options output source =
+    File.read Raster.fontPath
+        |> Task.andThen
+            (\fontBytes ->
+                case Font.parse fontBytes of
+                    Err reason ->
+                        Task.fail (File.ReadFailed reason)
+
+                    Ok font ->
+                        File.write output
+                            (Raster.snapshotToPng font
+                                (Render.layout
+                                    { title = Path.basename options.input
+                                    , lang = options.lang
+                                    , source = source
+                                    , lineNumbers = options.lineNumbers
+                                    }))
+            )
 
 fail : Model -> String -> (Model, Cmd Msg)
 fail model message =

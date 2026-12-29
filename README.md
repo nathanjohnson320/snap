@@ -6,18 +6,11 @@ CLI that turns a source file into a highlighted PNG of an editor window.
 
 - Selm
 - Erlang/OTP 29 (`erl`, `erlc`)
-- Rust / Cargo, to build the SVG rasterizer NIF
 
 On this machine Erlang is installed with mise but may not be the default:
 
 ```sh
 mise x erlang@29.1 -- selm snap src/Main.selm
-```
-
-## Build the NIF
-
-```sh
-./scripts/build-native.sh
 ```
 
 ## Snap a file
