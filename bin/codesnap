@@ -27,7 +27,7 @@ for arg in "$@"; do
         cat <<'EOF'
 Usage: selm snap FILE [--out PATH] [--lang LANG] [--no-line-numbers]
 
-Render a source file as a highlighted PNG of a fake editor window.
+Render a source file as a highlighted PNG of an editor window.
 
   --out PATH           Write the PNG here (default: FILE with a .png extension)
   --lang LANG          Highlight as LANG (default: from the file extension)

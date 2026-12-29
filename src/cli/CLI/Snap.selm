@@ -6,7 +6,6 @@ module CLI.Snap exposing (run)
 import Bytes exposing (Bytes)
 import Env
 import File
-import List
 import Logger
 import Path
 import Platform
@@ -34,20 +33,17 @@ init : List String -> (Model, Cmd Msg)
 init args =
     case Args.parse args of
         Err message ->
-            let
-                _ =
-                    Logger.error "snap" message
-            in
-            ({ options = Nothing, output = "" }, Platform.exit (helpExit args))
+            ({ options = Nothing, output = "" }, Platform.exit
+                (if Logger.error "snap" message == Args.help then
+                    0
+
+                else
+                    1))
 
         Ok options ->
             case Raster.ensureLoaded () of
                 Err message ->
-                    let
-                        _ =
-                            Logger.error "snap" message
-                    in
-                    ({ options = Just options, output = resolve options.output }, Platform.exit 1)
+                    ({ options = Just options, output = resolve options.output }, Platform.exit (always 1 (Logger.error "snap" message)))
 
                 Ok () ->
                     ({ options = Just options, output = resolve options.output }, Task.attempt GotSource (File.read (resolve options.input)))
@@ -74,11 +70,7 @@ update msg model =
                     fail model (File.errorToString err)
 
                 Ok () ->
-                    let
-                        _ =
-                            Debug.inspect "wrote" model.output
-                    in
-                    (model, Platform.exit 0)
+                    (model, Platform.exit (Debug.log "wrote" 0))
 
 renderAndWrite : Model -> String -> (Model, Cmd Msg)
 renderAndWrite model source =
@@ -105,19 +97,7 @@ renderAndWrite model source =
 
 fail : Model -> String -> (Model, Cmd Msg)
 fail model message =
-    let
-        _ =
-            Logger.error "snap" message
-    in
-    (model, Platform.exit 1)
-
-helpExit : List String -> Int
-helpExit args =
-    if List.member "-h" args || List.member "--help" args then
-        0
-
-    else
-        1
+    (model, Platform.exit (always 1 (Logger.error "snap" message)))
 
 resolve : String -> String
 resolve path =

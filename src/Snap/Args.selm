@@ -18,23 +18,17 @@ type alias Options =
 
 help : String
 help =
-    String.join "\n"
-        [ "Usage: selm snap FILE [--out PATH] [--lang LANG] [--no-line-numbers]"
-        , ""
-        , "Render a source file as a highlighted PNG of a fake editor window."
-        , ""
-        , "  --out PATH           Write the PNG here (default: FILE with a .png extension)"
-        , "  --lang LANG          Highlight as LANG (default: from the file extension)"
-        , "  --no-line-numbers    Hide line numbers"
-        , "  -h, --help           Show this help"
-        ]
+    """Usage: selm snap FILE [--out PATH] [--lang LANG] [--no-line-numbers]
+
+Render a source file as a highlighted PNG of an editor window.
+
+  --out PATH           Write the PNG here (default: FILE with a .png extension)
+  --lang LANG          Highlight as LANG (default: from the file extension)
+  --no-line-numbers    Hide line numbers
+  -h, --help           Show this help"""
 
 parse : List String -> Result String Options
 parse args =
-    parseHelp args
-
-parseHelp : List String -> Result String Options
-parseHelp args =
     if List.member "-h" args || List.member "--help" args then
         Err help
 

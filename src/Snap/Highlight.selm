@@ -5,10 +5,8 @@ module Snap.Highlight exposing (Kind(..), Token, languageFromPath, tokenize)
 
 import Char
 import List
-import Maybe
 import Path
 import String
-import Tuple
 
 type Kind
     = Plain
@@ -300,20 +298,12 @@ takeBlock start stop source =
 
 findStop : String -> String -> Maybe (String, String)
 findStop stop source =
-    findStopHelp stop source ""
+    case String.indexes stop source of
+        index :: _ ->
+            Just (String.left index source, String.dropLeft (index + String.length stop) source)
 
-findStopHelp : String -> String -> String -> Maybe (String, String)
-findStopHelp stop source seen =
-    if String.startsWith stop source then
-        Just (seen, String.dropLeft (String.length stop) source)
-
-    else
-        case String.uncons source of
-            Nothing ->
-                Nothing
-
-            Just (ch, rest) ->
-                findStopHelp stop rest (seen ++ String.fromChar ch)
+        [] ->
+            Nothing
 
 takeQuoted : Char -> String -> Scan
 takeQuoted quote source =
@@ -322,48 +312,48 @@ takeQuoted quote source =
             { text = "", rest = "" }
 
         Just (_, rest) ->
-            takeQuotedHelp quote rest (String.fromChar quote)
+            takeQuotedHelp quote rest [ quote ]
 
-takeQuotedHelp : Char -> String -> String -> Scan
+takeQuotedHelp : Char -> String -> List Char -> Scan
 takeQuotedHelp quote source acc =
     case String.uncons source of
         Nothing ->
-            { text = acc, rest = "" }
+            { text = String.fromList (List.reverse acc), rest = "" }
 
         Just (ch, rest) ->
             if ch == '\\' then
                 case String.uncons rest of
                     Nothing ->
-                        { text = acc ++ "\\", rest = "" }
+                        { text = String.fromList (List.reverse ('\\' :: acc)), rest = "" }
 
                     Just (next, after) ->
-                        takeQuotedHelp quote after (acc ++ "\\" ++ String.fromChar next)
+                        takeQuotedHelp quote after (next :: '\\' :: acc)
 
             else if ch == quote then
-                { text = acc ++ String.fromChar ch, rest = rest }
+                { text = String.fromList (List.reverse (ch :: acc)), rest = rest }
 
             else if ch == '\n' then
-                { text = acc, rest = source }
+                { text = String.fromList (List.reverse acc), rest = source }
 
             else
-                takeQuotedHelp quote rest (acc ++ String.fromChar ch)
+                takeQuotedHelp quote rest (ch :: acc)
 
 takeWhile : (Char -> Bool) -> String -> Scan
 takeWhile pred source =
-    takeWhileHelp pred source ""
+    takeWhileHelp pred source []
 
-takeWhileHelp : (Char -> Bool) -> String -> String -> Scan
+takeWhileHelp : (Char -> Bool) -> String -> List Char -> Scan
 takeWhileHelp pred source acc =
     case String.uncons source of
         Nothing ->
-            { text = acc, rest = "" }
+            { text = String.fromList (List.reverse acc), rest = "" }
 
         Just (ch, rest) ->
             if pred ch then
-                takeWhileHelp pred rest (acc ++ String.fromChar ch)
+                takeWhileHelp pred rest (ch :: acc)
 
             else
-                { text = acc, rest = source }
+                { text = String.fromList (List.reverse acc), rest = source }
 
 takeUntil : String -> String -> Scan
 takeUntil stop source =
@@ -397,15 +387,17 @@ identKind syntax name =
     if List.member name syntax.keywords then
         Keyword
 
-    else if Char.isUpper (Maybe.withDefault 'a' (firstChar name)) then
-        TypeName
-
     else
-        Ident
+        case String.uncons name of
+            Just (ch, _) ->
+                if Char.isUpper ch then
+                    TypeName
 
-firstChar : String -> Maybe Char
-firstChar text =
-    Maybe.map Tuple.first (String.uncons text)
+                else
+                    Ident
+
+            Nothing ->
+                Ident
 
 isIdentStart : Char -> Bool
 isIdentStart ch =

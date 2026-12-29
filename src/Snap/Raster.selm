@@ -10,11 +10,7 @@ import String
 ensureLoaded : () -> Result String ()
 ensureLoaded _ =
     if File.isRegular beamPath then
-        let
-            _ =
-                addPath (String.toList ebinPath)
-        in
-        Ok ()
+        Ok (always () (addPath (String.toList ebinPath)))
 
     else
         Err "native NIF is not built; run scripts/build-native.sh"

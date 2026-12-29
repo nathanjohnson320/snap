@@ -72,48 +72,28 @@ snapshot config =
         svgHeight =
             windowHeight + containerPad * 2
     in
-    String.join ""
-        [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-        , "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""
-        , String.fromInt svgWidth
-        , "\" height=\""
-        , String.fromInt svgHeight
-        , "\" viewBox=\"0 0 "
-        , String.fromInt svgWidth
-        , " "
-        , String.fromInt svgHeight
-        , "\">"
-        , "<g transform=\"translate("
-        , String.fromInt containerPad
-        , " "
-        , String.fromInt containerPad
-        , ")\">"
-        , "<rect width=\""
-        , String.fromInt windowWidth
-        , "\" height=\""
-        , String.fromInt windowHeight
-        , "\" rx=\"8\" fill=\"#1e1e1e\"/>"
-        , trafficLights
-        , titleText config.title windowWidth
-        , renderLines lines config.lineNumbers numberWidth lineCount
-        , "</g></svg>"
-        ]
+    """<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width=\"""" ++ String.fromInt svgWidth ++ "\" height=\"" ++ String.fromInt svgHeight ++ "\" viewBox=\"0 0 " ++ String.fromInt svgWidth ++ " " ++ String.fromInt svgHeight ++ """\">
+  <g transform="translate(""" ++ String.fromInt containerPad ++ " " ++ String.fromInt containerPad ++ """)">
+    <rect width=\"""" ++ String.fromInt windowWidth ++ "\" height=\"" ++ String.fromInt windowHeight ++ "\" rx=\"8\" fill=\"#1e1e1e\"/>" ++ trafficLights ++ titleText config.title windowWidth ++ renderLines lines config.lineNumbers numberWidth ++ """
+  </g>
+</svg>
+"""
 
 trafficLights : String
 trafficLights =
-    String.join ""
-        [ "<circle cx=\"28\" cy=\"20\" r=\"6\" fill=\"#ff5f5a\"/>"
-        , "<circle cx=\"48\" cy=\"20\" r=\"6\" fill=\"#ffbe2e\"/>"
-        , "<circle cx=\"68\" cy=\"20\" r=\"6\" fill=\"#2aca44\"/>"
-        ]
+    """
+    <circle cx="28" cy="20" r="6" fill="#ff5f5a"/>
+    <circle cx="48" cy="20" r="6" fill="#ffbe2e"/>
+    <circle cx="68" cy="20" r="6" fill="#2aca44"/>"""
 
 titleText : String -> Int -> String
 titleText title windowWidth =
     "<text x=\"" ++ String.fromInt (windowWidth // 2) ++ "\" y=\"24\" text-anchor=\"middle\" fill=\"#9da5b4\" font-family=\"JetBrains Mono\" font-size=\"12\">" ++ escape title ++ "</text>"
 
-renderLines : List (List Token) -> Bool -> Int -> Int -> String
-renderLines lines lineNumbers numberWidth lineCount =
-    String.join "" (List.indexedMap (\index tokens -> renderLine index tokens lineNumbers numberWidth lineCount) (padLines lines))
+renderLines : List (List Token) -> Bool -> Int -> String
+renderLines lines lineNumbers numberWidth =
+    String.join "" (List.indexedMap (\index tokens -> renderLine index tokens lineNumbers numberWidth) (padLines lines))
 
 padLines : List (List Token) -> List (List Token)
 padLines lines =
@@ -123,8 +103,8 @@ padLines lines =
     else
         lines
 
-renderLine : Int -> List Token -> Bool -> Int -> Int -> String
-renderLine index tokens lineNumbers numberWidth _lineCount =
+renderLine : Int -> List Token -> Bool -> Int -> String
+renderLine index tokens lineNumbers numberWidth =
     let
         y =
             windowPad + titleBar + index * lineHeight + 16
@@ -275,11 +255,3 @@ escape text =
         |> String.replace "<" "&lt;"
         |> String.replace ">" "&gt;"
         |> String.replace "\"" "&quot;"
-
-max : Int -> Int -> Int
-max a b =
-    if a > b then
-        a
-
-    else
-        b
