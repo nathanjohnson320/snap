@@ -32,13 +32,11 @@ type Msg
 init : List String -> (Model, Cmd Msg)
 init args =
     case Args.parse args of
-        Err message ->
-            ({ options = Nothing, output = "" }, Platform.exit
-                (if Logger.error "snap" message == Args.help then
-                    0
+        Err Args.Help ->
+            ({ options = Nothing, output = "" }, Platform.exit (always 0 (Logger.error "snap" Args.help)))
 
-                else
-                    1))
+        Err (Args.Invalid message) ->
+            ({ options = Nothing, output = "" }, Platform.exit (always 1 (Logger.error "snap" message)))
 
         Ok options ->
             case Raster.ensureLoaded () of

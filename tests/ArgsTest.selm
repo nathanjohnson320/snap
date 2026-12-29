@@ -21,7 +21,7 @@ tests =
                             ]
 
                     Err err ->
-                        Expect.fail err
+                        Expect.fail (Args.errorToString err)
             )
         , test "honors --out --lang and --no-line-numbers"
             (\_ctx ->
@@ -35,7 +35,7 @@ tests =
                             ]
 
                     Err err ->
-                        Expect.fail err
+                        Expect.fail (Args.errorToString err)
             )
         , test "rejects a missing file"
             (\_ctx ->
@@ -43,7 +43,22 @@ tests =
                     Ok _ ->
                         Expect.fail "expected a parse error"
 
-                    Err _ ->
+                    Err Args.Help ->
                         Expect.pass
+
+                    Err (Args.Invalid message) ->
+                        Expect.fail message
+            )
+        , test "treats -h as a help request"
+            (\_ctx ->
+                case Args.parse [ "-h" ] of
+                    Err Args.Help ->
+                        Expect.pass
+
+                    Ok _ ->
+                        Expect.fail "expected help"
+
+                    Err (Args.Invalid message) ->
+                        Expect.fail message
             )
         ]
